@@ -1,5 +1,7 @@
+import hashlib
 from xml.etree import ElementTree as ET
-
+import json
+import secrets
 
 def find_all_tags(fp, tags, progress_callback=None):
     parser = ET.XMLPullParser(("start", "end"))
@@ -49,12 +51,26 @@ def convert_xml_to_sqlite(fp, db, progress_callback=None, zipfile=None):
 
 def workout_to_db(workout, db, zipfile=None):
     record = dict(workout.attrib)
+    kwargs = {'hash_id': 'id'}
+    if 'id' not in record:
+        # id not found, so let's generate one
+        _r = record.copy()
+        # will add some random data into copy of the record to generate a unique id
+        _r.setdefault("iid", secrets.token_urlsafe(16))
+        # generate unique id for the record and tell sqlite_utils to use it as the primary key
+        _h = hashlib.blake2b(json.dumps(_r, separators=(",", ":"), sort_keys=True, default=repr).encode("utf8"), digest_size=32)
+        record['id'] = _h.hexdigest()
+        kwargs = {'pk': 'id'}
     # add metadata entry items as extra keys
     for el in workout.findall("MetadataEntry"):
         record["metadata_" + el.attrib["key"]] = el.attrib["value"]
     # Dump any WorkoutEvent in a nested list for the moment
     record["workout_events"] = [el.attrib for el in workout.findall("WorkoutEvent")]
-    pk = db["workouts"].insert(record, alter=True, hash_id="id").last_pk
+    try:
+        pk = db["workouts"].insert(record, alter=True, **kwargs).last_pk
+    except Exception as e:
+        print(f"Error inserting workout: {e}. Possibly duplicate data: {record}")
+        return
     # Handle embedded WorkoutRoute/Location points
     points = [
         # <Location
